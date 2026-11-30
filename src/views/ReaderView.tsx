@@ -360,7 +360,12 @@ export default function ReaderView({ content, readingLanguage, onFinish, onBack,
         setCurrentSentenceIdx(-1);
     }, []);
 
-    const fetchTts = useCallback(async (text: string, signal: AbortSignal): Promise<{ buf: ArrayBuffer; contentType: string }> => {
+    /**
+     * Fetches the audio for one sentence (with retries).
+     * Returns null when the backend answers 204: nothing is left to speak once
+     * URLs, emails and Markdown are stripped (e.g. a sentence that is only a link).
+     */
+    const fetchTts = useCallback(async (text: string, signal: AbortSignal): Promise<{ buf: ArrayBuffer; contentType: string } | null> => {
         const MAX_RETRIES = 3;
         let lastErr: Error = new Error("unknown");
 
@@ -390,6 +395,8 @@ export default function ReaderView({ content, readingLanguage, onFinish, onBack,
 
                 const ct = res.headers.get("content-type");
                 console.log(`[PlayLearn] status`, res.status, ct);
+
+                if (res.status === 204) return null;
 
                 if (!res.ok) {
                     const errText = await res.text();
@@ -445,10 +452,11 @@ export default function ReaderView({ content, readingLanguage, onFinish, onBack,
             const safeText = rawText.length > 0 ? rawText : "Test.";
 
             try {
-                const { buf, contentType } = await fetchTts(safeText, ac.signal);
+                const audio = await fetchTts(safeText, ac.signal);
                 if (isStoppedRef.current || runIdRef.current !== myRunId) return;
+                if (!audio) return; // nothing to speak; playIndex skips this sentence
 
-                const built = blobUrlFrom(buf, contentType);
+                const built = blobUrlFrom(audio.buf, audio.contentType);
                 cacheRef.current.set(j, {
                     idx: j,
                     url: built.url,
@@ -542,9 +550,15 @@ export default function ReaderView({ content, readingLanguage, onFinish, onBack,
             try {
                 const ac = abortRef.current;
                 if (!ac) return;
-                const { buf, contentType } = await fetchTts(text, ac.signal);
+                const audio = await fetchTts(text, ac.signal);
                 if (isStoppedRef.current || runIdRef.current !== runIdAtStart) return;
-                const built = blobUrlFrom(buf, contentType);
+                if (!audio) {
+                    // Nothing to speak (e.g. the sentence is only a URL): move on.
+                    console.log(`[PlayLearn] nothing to speak at idx=${idx}, skipping`);
+                    void playIndex(idx + 1, runIdAtStart);
+                    return;
+                }
+                const built = blobUrlFrom(audio.buf, audio.contentType);
                 audioUrlToPlay = built.url;
             } catch (e: unknown) {
                 if (isStoppedRef.current) return;
